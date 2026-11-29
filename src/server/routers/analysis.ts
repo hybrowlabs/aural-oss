@@ -137,6 +137,7 @@ export const analysisRouter = router({
         participantName: session.participantName,
         participantEmail: session.participantEmail,
         status: session.status,
+        modeUsed: (session as Record<string, unknown>).modeUsed as string | null,
         createdAt: session.createdAt,
         summary: session.summary,
         insights: session.insights,

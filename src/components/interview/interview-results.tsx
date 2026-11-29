@@ -22,6 +22,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
+import { isRecordingMissing } from "@/lib/session-media";
 import { getSessionOverallScore } from "@/lib/session-score";
 import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
@@ -1196,7 +1197,26 @@ function SessionDetail({
                 : summary.data?.audioRecordingUrl
                   ? [{ url: summary.data.audioRecordingUrl, segmentIndex: 0 }]
                   : [];
-              if (!recordings.length) return null;
+              if (!recordings.length) {
+                if (
+                  !summary.data ||
+                  !isRecordingMissing({
+                    status: summary.data.status,
+                    modeUsed: summary.data.modeUsed,
+                    recordingCount: 0,
+                  })
+                ) {
+                  return null;
+                }
+                return (
+                  <Card>
+                    <CardHeader><CardTitle className="flex items-center gap-2"><Mic className="h-4 w-4" />Audio Recording</CardTitle></CardHeader>
+                    <CardContent>
+                      <p className="text-sm text-muted-foreground">No recording was saved for this session.</p>
+                    </CardContent>
+                  </Card>
+                );
+              }
               return (
                 <Card>
                   <CardHeader><CardTitle className="flex items-center gap-2"><Mic className="h-4 w-4" />Audio Recording</CardTitle></CardHeader>

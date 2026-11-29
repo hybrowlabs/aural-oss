@@ -174,3 +174,20 @@ export function resolveRecoveredPlaybackRecording(
   }
   return recovered;
 }
+
+/**
+ * OPS-1119: true when a finished voice or hybrid session has no audio recording to play. The dashboard uses this to say
+ * so, instead of hiding the "Audio Recording" card with no explanation. Chat sessions never record audio, and a session
+ * still in progress may not have uploaded yet, so neither counts.
+ */
+export function isRecordingMissing(input: {
+  status: string | null | undefined;
+  modeUsed: string | null | undefined;
+  recordingCount: number;
+}): boolean {
+  return (
+    input.status === "COMPLETED" &&
+    (input.modeUsed === "VOICE" || input.modeUsed === "HYBRID") &&
+    input.recordingCount === 0
+  );
+}

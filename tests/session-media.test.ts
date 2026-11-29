@@ -352,5 +352,5 @@ test("the dashboard says when no recording was saved and the upload body limit m
   const results = readFileSync(join(repoRoot, "src/components/interview/interview-results.tsx"), "utf8");
   assert.match(results, /No recording was saved for this session\./);
   const config = readFileSync(join(repoRoot, "next.config.mjs"), "utf8");
-  assert.match(config, /proxyClientMaxBodySize:\s*"150mb"/);
+  assert.match(config, /proxyClientMaxBodySize:\s*"155mb"/);
 });

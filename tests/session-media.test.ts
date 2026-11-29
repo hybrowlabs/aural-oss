@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { stopRecordingAfterMetadataCheckpoint } from "@/lib/recording-finalization";
 import {
   extractStoragePath,
+  isRecordingMissing,
   isSegmentRecordingUrl,
   mergeRecordingEntries,
   mergeScreenshotEntries,
@@ -335,4 +336,21 @@ test("review page shows the audio player without waiting for canplay", () => {
   assert.equal(source.includes("audioCanPlay"), false);
   assert.equal(source.includes("onCanPlay"), false);
   assert.match(source, /<audio\s+controls\s+preload="auto"\s+src=\{rec\.url\}/);
+});
+
+test("a finished voice or hybrid session with no recording is reported as missing (OPS-1119)", () => {
+  assert.equal(isRecordingMissing({ status: "COMPLETED", modeUsed: "VOICE", recordingCount: 0 }), true);
+  assert.equal(isRecordingMissing({ status: "COMPLETED", modeUsed: "HYBRID", recordingCount: 0 }), true);
+  assert.equal(isRecordingMissing({ status: "COMPLETED", modeUsed: "VOICE", recordingCount: 1 }), false);
+  assert.equal(isRecordingMissing({ status: "COMPLETED", modeUsed: "CHAT", recordingCount: 0 }), false);
+  assert.equal(isRecordingMissing({ status: "IN_PROGRESS", modeUsed: "VOICE", recordingCount: 0 }), false);
+  assert.equal(isRecordingMissing({ status: "ABANDONED", modeUsed: "VOICE", recordingCount: 0 }), false);
+  assert.equal(isRecordingMissing({ status: undefined, modeUsed: undefined, recordingCount: 0 }), false);
+});
+
+test("the dashboard says when no recording was saved and the upload body limit matches the bucket (OPS-1119)", () => {
+  const results = readFileSync(join(repoRoot, "src/components/interview/interview-results.tsx"), "utf8");
+  assert.match(results, /No recording was saved for this session\./);
+  const config = readFileSync(join(repoRoot, "next.config.mjs"), "utf8");
+  assert.match(config, /proxyClientMaxBodySize:\s*"155mb"/);
 });

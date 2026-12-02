@@ -119,6 +119,21 @@ export function mergeRecordingEntries(
   return recordings.sort((a, b) => a.segmentIndex - b.segmentIndex);
 }
 
+/**
+ * The recordings the dashboard plays, in playback order. A session with several segments plays
+ * them by segment number. A session with only the single `audioRecordingUrl` (every session
+ * recorded before segmented upload) plays that one file.
+ */
+export function orderRecordingsForPlayback(
+  recordings: readonly { url: string; segmentIndex: number }[] | null | undefined,
+  singleRecordingUrl: string | null | undefined,
+): { url: string; segmentIndex: number }[] {
+  if (recordings?.length) {
+    return [...recordings].sort((a, b) => a.segmentIndex - b.segmentIndex);
+  }
+  return singleRecordingUrl ? [{ url: singleRecordingUrl, segmentIndex: 0 }] : [];
+}
+
 /** Return a Storage path from either a signed URL or a path already in the DB. */
 export function extractStoragePath(value: string, bucket: string): string | null {
   if (!value) return null;

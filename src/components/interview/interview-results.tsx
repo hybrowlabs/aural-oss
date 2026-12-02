@@ -22,7 +22,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
-import { isRecordingMissing } from "@/lib/session-media";
+import { isRecordingMissing, orderRecordingsForPlayback } from "@/lib/session-media";
 import { getSessionOverallScore } from "@/lib/session-score";
 import { trpc } from "@/lib/trpc/client";
 import { cn } from "@/lib/utils";
@@ -1192,11 +1192,10 @@ function SessionDetail({
 
             {/* Audio recordings remain visible while playback loads. */}
             {(() => {
-              const recordings = summary.data?.audioRecordings?.length
-                ? summary.data.audioRecordings
-                : summary.data?.audioRecordingUrl
-                  ? [{ url: summary.data.audioRecordingUrl, segmentIndex: 0 }]
-                  : [];
+              const recordings = orderRecordingsForPlayback(
+                summary.data?.audioRecordings,
+                summary.data?.audioRecordingUrl,
+              );
               if (!recordings.length) {
                 if (
                   !summary.data ||
@@ -1220,9 +1219,25 @@ function SessionDetail({
               return (
                 <Card>
                   <CardHeader><CardTitle className="flex items-center gap-2"><Mic className="h-4 w-4" />Audio Recording</CardTitle></CardHeader>
-                  <CardContent className="space-y-3">
-                    {recordings.map((rec) => (
-                      <audio controls preload="auto" src={rec.url} key={`${rec.segmentIndex}-${rec.url}`} className="w-full" />
+                  <CardContent className="space-y-3" data-recording-parts>
+                    {recordings.map((rec, position) => (
+                      <div key={`${rec.segmentIndex}-${rec.url}`} className="space-y-1">
+                        {recordings.length > 1 && (
+                          <p className="text-xs text-muted-foreground">
+                            Part {position + 1} of {recordings.length}
+                          </p>
+                        )}
+                        <audio controls preload="auto" src={rec.url}
+                          className="w-full"
+                          // Play the parts one after another, in order.
+                          onEnded={(event) => {
+                            const parts = event.currentTarget
+                              .closest("[data-recording-parts]")
+                              ?.querySelectorAll("audio");
+                            void parts?.[position + 1]?.play().catch(() => undefined);
+                          }}
+                        />
+                      </div>
                     ))}
                   </CardContent>
                 </Card>

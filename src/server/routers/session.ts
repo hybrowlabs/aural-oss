@@ -741,19 +741,7 @@ export const sessionRouter = router({
             input.audioRecordingUrl,
           )
         : true;
-      if (input.audioRecordingUrl && shouldReplacePrimaryRecording) {
-        updateData.audioRecordingUrl = input.audioRecordingUrl;
-      }
-      if (input.audioDuration !== undefined && shouldReplacePrimaryRecording) {
-        updateData.audioDuration = input.audioDuration;
-      }
-      if (input.screenshots !== undefined) {
-        updateData.screenshots = mergeScreenshotEntries(
-          (storedSession?.screenshots ?? []) as SessionScreenshotEntry[],
-          input.screenshots,
-        );
-      }
-
+      let segmentedRecordings: SessionRecordingEntry[] | null = null;
       if (input.audioRecordingUrl && input.segmentIndex !== undefined) {
         const entry: SessionRecordingEntry = {
           url: input.audioRecordingUrl,
@@ -761,9 +749,32 @@ export const sessionRouter = router({
           segmentIndex: input.segmentIndex,
           timestamp: new Date().toISOString(),
         };
-        updateData.audioRecordings = mergeRecordingEntries(
+        segmentedRecordings = mergeRecordingEntries(
           (storedSession?.audioRecordings ?? []) as SessionRecordingEntry[],
           entry,
+        );
+        updateData.audioRecordings = segmentedRecordings;
+      }
+
+      // A recording made of several segments keeps its first segment as the single
+      // `audioRecordingUrl`, whatever order the segments were saved in. Readers that only know
+      // that column (the public API, older dashboards) then get the start of the interview.
+      const firstSegment = /-part\d+(?:-r\d+)?\./i.test(input.audioRecordingUrl ?? "")
+        ? segmentedRecordings?.find((r) => /-part\d+(?:-r\d+)?\./i.test(r.url))
+        : undefined;
+      if (shouldReplacePrimaryRecording) {
+        if (firstSegment) {
+          updateData.audioRecordingUrl = firstSegment.url;
+          updateData.audioDuration = firstSegment.duration;
+        } else {
+          if (input.audioRecordingUrl) updateData.audioRecordingUrl = input.audioRecordingUrl;
+          if (input.audioDuration !== undefined) updateData.audioDuration = input.audioDuration;
+        }
+      }
+      if (input.screenshots !== undefined) {
+        updateData.screenshots = mergeScreenshotEntries(
+          (storedSession?.screenshots ?? []) as SessionScreenshotEntry[],
+          input.screenshots,
         );
       }
 

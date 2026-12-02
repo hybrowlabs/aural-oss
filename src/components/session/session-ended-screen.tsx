@@ -1,7 +1,8 @@
 "use client";
 
 import { Card, CardContent } from "@/components/ui/card";
-import { AlertTriangle, CheckCircle2, Clock3 } from "lucide-react";
+import { useRecordingUploadActive, useRecordingUploadFailed } from "@/hooks/use-recording-upload-active";
+import { AlertTriangle, CheckCircle2, Clock3, Loader2 } from "lucide-react";
 
 export type SessionEndReason =
   | "COMPLETED"
@@ -69,6 +70,8 @@ export function SessionEndedScreen({
   const normalizedReason = normalizeSessionEndReason(reason);
   const copy = endReasonCopy[normalizedReason];
   const Icon = copy.icon;
+  const uploading = useRecordingUploadActive();
+  const uploadFailed = useRecordingUploadFailed();
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-muted/30 p-4">
@@ -77,6 +80,20 @@ export function SessionEndedScreen({
           <Icon className={`mx-auto h-16 w-16 ${copy.iconClassName}`} />
           <h2 className="mt-4 text-2xl font-bold">{copy.title}</h2>
           <p className="mt-2 text-muted-foreground">{copy.description}</p>
+          {uploading && (
+            <p
+              role="status"
+              className="mt-4 flex items-center justify-center gap-2 text-sm font-medium text-amber-700"
+            >
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Uploading your recording, keep this tab open
+            </p>
+          )}
+          {!uploading && uploadFailed && (
+            <p role="alert" className="mt-4 text-sm font-medium text-destructive">
+              Part of your voice recording could not be uploaded. Please tell the interviewer.
+            </p>
+          )}
         </CardContent>
       </Card>
     </div>

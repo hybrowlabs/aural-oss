@@ -1286,8 +1286,7 @@ export function VoiceInterface({
             }
           };
 
-          const result = await withTimeout(
-            stopRecordingAfterMetadataCheckpoint({
+          const result = await stopRecordingAfterMetadataCheckpoint({
               screenshots: recording.screenshots.current,
               persistScreenshots: (screenshots) => withTimeout(
                 saveRecordingMetadata({ screenshots }),
@@ -1297,14 +1296,13 @@ export function VoiceInterface({
               stopRecording: recording.stop,
               onCheckpointError: (error) =>
                 console.error("[voice] Failed to checkpoint screenshot metadata:", error),
-            }),
-            45_000,
-            "stop recording",
-          );
+            });
+          if (result.failedSegments.length > 0) {
+            console.error("[voice] Audio segments not saved:", result.failedSegments);
+          }
+          // Audio segments were saved one by one as they were uploaded.
           await withTimeout(
             saveRecordingMetadata({
-              audioRecordingUrl: result.audioUrl,
-              audioDuration: result.audioDuration,
               screenshots: result.screenshots,
             }),
             8000,
@@ -1339,8 +1337,8 @@ export function VoiceInterface({
   useEffect(() => {
     if (!voice.timeLimitExceeded || locallyCompleted || timeLimitTriggeredRef.current) return;
     timeLimitTriggeredRef.current = true;
-    onComplete?.("ACCOUNT_SESSION_TIME_LIMIT_REACHED");
-  }, [voice.timeLimitExceeded, locallyCompleted, onComplete]);
+    void handleEndInterviewRef.current("ACCOUNT_SESSION_TIME_LIMIT_REACHED");
+  }, [voice.timeLimitExceeded, locallyCompleted]);
 
   // ── Scroll transcript to bottom ─────────────────────────────────
   const transcriptEndRef = useRef<HTMLDivElement>(null);

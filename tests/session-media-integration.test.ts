@@ -61,6 +61,22 @@ test("real media routers merge checkpoints, preserve finals, recover storage and
       assert.equal(row.audioRecordingUrl, "session/audio.webm");
       assert.equal(row.audioDuration, undefined);
     });
+    await t.test("segments saved out of order are listed in order and the first one is the primary recording", async () => {
+      const before = row;
+      row = { ...row, audioRecordingUrl: null, audioDuration: null, audioRecordings: [] };
+      const part = (n: number) => `session/recording-1-part${n}.webm`;
+      await caller.saveRecording({ sessionId: "session", audioRecordingUrl: part(1), audioDuration: 120, segmentIndex: 1 });
+      await caller.saveRecording({ sessionId: "session", audioRecordingUrl: part(0), audioDuration: 118, segmentIndex: 0 });
+      await caller.saveRecording({ sessionId: "session", audioRecordingUrl: part(2), audioDuration: 30, segmentIndex: 2 });
+      // Saving the same segment again (a retry after a lost response) changes nothing.
+      await caller.saveRecording({ sessionId: "session", audioRecordingUrl: part(2), audioDuration: 30, segmentIndex: 2 });
+      const list = row.audioRecordings as { url: string; segmentIndex: number }[];
+      assert.deepEqual(list.map((r) => r.segmentIndex), [0, 1, 2]);
+      assert.deepEqual(list.map((r) => r.url), [part(0), part(1), part(2)]);
+      assert.equal(row.audioRecordingUrl, part(0));
+      assert.equal(row.audioDuration, 118);
+      row = before;
+    });
     await t.test("metadata read/write failures are surfaced instead of losing existing references", async () => {
       const count = writes.length;
       readFailure = true;

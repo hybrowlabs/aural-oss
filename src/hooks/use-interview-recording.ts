@@ -9,10 +9,48 @@ import {
     wasCameraSkipped,
     wasScreenSkipped,
 } from "@/lib/media-stream-store";
+import { SegmentUploader, type RecordingSegment } from "@/lib/segment-uploader";
+import { SegmentedRecorder, type RecorderLike } from "@/lib/segmented-recorder";
+import { recordingUploadActivity } from "@/lib/upload-activity";
 import fixWebmDuration from "fix-webm-duration";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const log = createLogger("recording");
+
+/** Give up on one upload attempt after this long, so a stalled request cannot block the retries. */
+const UPLOAD_ATTEMPT_TIMEOUT_MS = 90_000;
+
+async function postWithTimeout(url: string, init: RequestInit): Promise<{ url?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), UPLOAD_ATTEMPT_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    if (!response.ok) throw new Error(`Recording request failed with HTTP ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Remember the next segment number, so a reloaded page does not reuse numbers already saved. */
+function segmentCounterKey(sessionId: string) {
+  return `aural:recording-next-segment:${sessionId}`;
+}
+
+function readNextSegmentIndex(sessionId: string): number {
+  try {
+    const value = Number(localStorage.getItem(segmentCounterKey(sessionId)));
+    return Number.isInteger(value) && value > 0 ? value : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeNextSegmentIndex(sessionId: string, next: number) {
+  try {
+    localStorage.setItem(segmentCounterKey(sessionId), String(Math.max(next, readNextSegmentIndex(sessionId))));
+  } catch { /* storage unavailable: the next page load starts at 0 */ }
+}
 
 export interface ScreenshotEntry {
   url: string;
@@ -95,9 +133,8 @@ export function useInterviewRecording({
   const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
 
   // Refs for recording infrastructure
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const audioMimeRef = useRef<string>("");
+  const segmentRecorderRef = useRef<SegmentedRecorder | null>(null);
+  const uploaderRef = useRef<SegmentUploader | null>(null);
   const mixCtxRef = useRef<AudioContext | null>(null);
   const mixDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
@@ -291,6 +328,7 @@ export function useInterviewRecording({
     async (micStream?: MediaStream) => {
       if (!enabled || isRecording) return;
       stoppedRef.current = false;
+      recordingUploadActivity.setFailed(false);
       ttsPlayTimeRef.current = 0;
 
       // Create mixing AudioContext and destination
@@ -305,19 +343,75 @@ export function useInterviewRecording({
       }
 
       // Start MediaRecorder — prefer MP4/AAC (iOS-compatible) with WebM fallback
-      chunksRef.current = [];
       const preferredMime = ["audio/mp4", "audio/mp4;codecs=aac", "audio/webm;codecs=opus", "audio/webm"]
         .find((m) => MediaRecorder.isTypeSupported(m)) ?? "";
-      audioMimeRef.current = preferredMime;
       log.info("Recording MIME:", preferredMime || "(default)");
-      const recorder = new MediaRecorder(dest.stream, {
-        ...(preferredMime ? { mimeType: preferredMime } : {}),
+      const mime = preferredMime || "audio/webm";
+      const isWebm = mime.includes("webm");
+      const ext = isWebm ? "webm" : "m4a";
+      const runId = Date.now();
+
+      // Upload each ~2 minute segment during the interview. On a healthy connection only the
+      // last short segment remains at the end; network failures can leave an older backlog.
+      const uploader = new SegmentUploader({
+        activity: recordingUploadActivity,
+        upload: async (segment, attempt) => {
+          // A new file name per attempt: the upload route refuses a name that already exists,
+          // and an earlier attempt may have reached storage before its response was lost.
+          const fname = `recording-${runId}-part${segment.index}${attempt > 1 ? `-r${attempt}` : ""}.${ext}`;
+          const form = new FormData();
+          form.append("file", segment.blob, fname);
+          form.append("sessionId", sessionId);
+          form.append("type", "recording");
+          form.append("filename", fname);
+          const data = await postWithTimeout("/api/session/upload", { method: "POST", body: form });
+          if (typeof data?.url !== "string") throw new Error("segment upload returned no url");
+          log.info(`Audio segment ${segment.index} uploaded`);
+          return data.url;
+        },
+        save: async ({ index, url, duration }) => {
+          await postWithTimeout("/api/trpc/session.saveRecording", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              json: { sessionId, audioRecordingUrl: url, audioDuration: duration, segmentIndex: index },
+            }),
+          });
+        },
+        onError: (message, error) => log.warn(message, error),
       });
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      recorder.start(5000); // collect chunks every 5s
-      recorderRef.current = recorder;
+      uploaderRef.current = uploader;
+
+      const startIndex = readNextSegmentIndex(sessionId);
+      const segmentRecorder = new SegmentedRecorder({
+        createRecorder: () =>
+          new MediaRecorder(dest.stream, {
+            ...(preferredMime ? { mimeType: preferredMime } : {}),
+          }) as RecorderLike,
+        mimeType: mime,
+        startIndex,
+        onSegment: async ({ index, blob }) => {
+          const release = recordingUploadActivity.begin();
+          try {
+            writeNextSegmentIndex(sessionId, index + 1);
+            let duration: number | null = null;
+            let finalBlob = blob;
+            try {
+              duration = (await resolveBlobDuration(blob)) ?? null;
+              if (isWebm && duration) finalBlob = await fixWebmDuration(blob, duration * 1000);
+            } catch (error) {
+              // Container repair is best effort. Always retain and upload the original audio.
+              log.warn("Segment duration repair failed; keeping original audio", error);
+            }
+            const segment: RecordingSegment = { index, blob: finalBlob, duration };
+            uploader.enqueue(segment);
+          } finally {
+            release();
+          }
+        },
+      });
+      segmentRecorder.start();
+      segmentRecorderRef.current = segmentRecorder;
 
       // Acquire camera + screen
       await acquireStreams();
@@ -360,20 +454,20 @@ export function useInterviewRecording({
       setIsRecording(true);
       log.info("Started");
     },
-    [enabled, isRecording, acquireStreams, attachMicStream, takeScreenshots, screenshotIntervalMs],
+    [enabled, isRecording, acquireStreams, attachMicStream, takeScreenshots, screenshotIntervalMs, sessionId],
   );
 
   /**
-   * Stop recording. Uploads the audio blob and returns recording metadata.
-   * Returns the list of screenshot entries.
+   * Stop recording. Uploads the last audio segment and retries any segment that failed earlier.
+   * Earlier segments were already uploaded and saved while the interview ran.
+   * Returns the screenshot entries and the numbers of segments that could not be saved.
    */
   const stop = useCallback(async (): Promise<{
-    audioUrl?: string;
-    audioDuration?: number;
+    failedSegments: number[];
     screenshots: ScreenshotEntry[];
   }> => {
     if (stoppedRef.current) {
-      return { screenshots: screenshotsRef.current };
+      return { failedSegments: [], screenshots: screenshotsRef.current };
     }
     stoppedRef.current = true;
 
@@ -386,49 +480,23 @@ export function useInterviewRecording({
     // Take one final set of screenshots
     takeScreenshots();
 
-    // Stop MediaRecorder and collect audio
-    let audioUrl: string | undefined;
-    let audioDuration: number | undefined;
-    const recorder = recorderRef.current;
-    if (recorder && recorder.state !== "inactive") {
-      await new Promise<void>((resolve) => {
-        recorder.onstop = () => resolve();
-        recorder.stop();
-      });
-
-      const mime = audioMimeRef.current || "audio/webm";
-      const isWebm = mime.includes("webm");
-      const ext = isWebm ? "webm" : "m4a";
-      const rawBlob = new Blob(chunksRef.current, { type: mime });
-      if (rawBlob.size > 0) {
-        audioDuration = await resolveBlobDuration(rawBlob);
-
-        // Patch WebM container with correct duration so players can display it
-        const audioBlob = (isWebm && audioDuration)
-          ? await fixWebmDuration(rawBlob, audioDuration * 1000)
-          : rawBlob;
-
-        try {
-          const fname = `recording-${Date.now()}.${ext}`;
-          const form = new FormData();
-          form.append("file", audioBlob, fname);
-          form.append("sessionId", sessionId);
-          form.append("type", "recording");
-          form.append("filename", fname);
-
-          const res = await fetch("/api/session/upload", {
-            method: "POST",
-            body: form,
-          });
-          if (res.ok) {
-            const data = await res.json();
-            audioUrl = data.url;
-            log.info("Audio uploaded:", audioUrl);
-          }
-        } catch (err) {
-          log.error("Audio upload failed:", err);
-        }
+    // Finish the last segment, then wait for every segment to reach storage. Hold the upload
+    // flag from here, so the end screen and the tab-close warning cover the whole wait.
+    const releaseActivity = recordingUploadActivity.begin();
+    let failedSegments: number[] = [];
+    try {
+      await segmentRecorderRef.current?.stop();
+      const result = await uploaderRef.current?.flush();
+      failedSegments = result?.failed ?? [];
+      if (failedSegments.length > 0) {
+        log.error("Audio segments not saved after retries:", failedSegments);
+        recordingUploadActivity.setFailed(true);
       }
+    } catch (err) {
+      recordingUploadActivity.setFailed(true);
+      log.error("Audio upload failed:", err);
+    } finally {
+      releaseActivity();
     }
 
     // Disconnect mic source
@@ -439,7 +507,7 @@ export function useInterviewRecording({
     try { mixCtxRef.current?.close(); } catch { /* noop */ }
     mixCtxRef.current = null;
     mixDestRef.current = null;
-    recorderRef.current = null;
+    segmentRecorderRef.current = null;
 
     // Stop camera/screen tracks
     cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -463,17 +531,28 @@ export function useInterviewRecording({
     log.info("Stopped");
 
     return {
-      audioUrl,
-      audioDuration,
+      failedSegments,
       screenshots: screenshotsRef.current,
     };
-  }, [sessionId, takeScreenshots]);
+  }, [takeScreenshots]);
 
   // Cleanup on unmount
   useEffect(() => {
     return () => {
       if (screenshotTimerRef.current) clearInterval(screenshotTimerRef.current);
-      try { recorderRef.current?.stop(); } catch { /* noop */ }
+      // Closing the recorder hands the last segment to the uploader, which keeps running
+      // after this component is gone. The upload flag keeps the tab-close warning on.
+      if (!stoppedRef.current) {
+        const release = recordingUploadActivity.begin();
+        const uploader = uploaderRef.current;
+        void (segmentRecorderRef.current?.stop() ?? Promise.resolve())
+          .then(() => uploader?.flush())
+          .then((result) => {
+            if (result?.failed.length) recordingUploadActivity.setFailed(true);
+          })
+          .catch(() => recordingUploadActivity.setFailed(true))
+          .finally(release);
+      }
       try { micSourceRef.current?.disconnect(); } catch { /* noop */ }
       try { mixCtxRef.current?.close(); } catch { /* noop */ }
       cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
